@@ -44,18 +44,24 @@ end)
 
 -- https://mods.factorio.com/mod/quality-trees
 
-local function hash_string(x, y, surface_name)
-  -- 2D Spatial hash grid to store tree data. 
-  -- Using strings as keys as its likely neglible over hashing ints performance wise.
-  -- And we have no collisions, and per surface control.
-  return surface_name .. ":" .. math.floor(x / 2) .. "," .. math.floor(y / 2)
+--- @param plant LuaEntity
+--- @return string
+local function plant_key(plant)
+    local position = plant.position
+    return plant.surface_index .. ":" .. position.x .. "," .. position.y
+end
+
+--- @param plant LuaEntity
+--- @return string
+local function old_plant_key(plant)
+    local position = plant.position
+    return plant.surface.name .. ":" .. math.floor(position.x / 2) .. "," .. math.floor(position.y / 2)
 end
 
 local function register_plant(plant, quality)
     -- no need to store normal quality
     if quality and quality.level > 0 then
-        local key = hash_string(plant.position.x, plant.position.y, plant.surface.name)
-        storage.quality_plants[key] = quality
+        storage.quality_plants[plant_key(plant)] = quality
 
         rendering.draw_sprite {
             sprite = "quality." .. quality.name,
@@ -68,55 +74,93 @@ local function register_plant(plant, quality)
     end
 end
 
---- Same quality heuristic as in the quality mod.
 --- @param quality LuaQualityPrototype
---- @param chance double
+--- @return integer
+local function levels_above_normal(quality)
+    local levels = 0
+    while quality.previous do
+        quality = quality.previous
+        levels = levels + 1
+    end
+    return levels
+end
+
+--- Raises a quality by as many levels as `by` is above normal. Stop at the highest one we've unlocked.
+--- @param quality LuaQualityPrototype
+--- @param by LuaQualityPrototype
+--- @param force LuaForce?
 --- @return LuaQualityPrototype
-local function roll_quality(quality, chance)
-    while quality.next and math.random() < chance do
-        quality = quality.next
-        chance = chance * 0.1
+local function raise_quality(quality, by, force)
+    for _ = 1, levels_above_normal(by) do
+        local next = quality.next
+        if not next or (force and not force.is_quality_unlocked(next)) then break end
+        quality = next
     end
     return quality
 end
 
+--- The game rolls quality from the tower's modules and beacons by itself, but always
+--- starts from normal. This makes the harvest start from the seed's quality instead.
 --- @param plant LuaEntity
 --- @param inv_buffer LuaInventory
 --- @param tower LuaEntity?
 local function harvest_plant(plant, inv_buffer, tower)
-    local key = hash_string(plant.position.x, plant.position.y, plant.surface.name)
-    local harvest_quality = storage.quality_plants[key]
-    storage.quality_plants[key] = nil
-
-    local module_quality_chance = tower and tower.effects and tower.effects.quality
-    if module_quality_chance and module_quality_chance > 0 then
-        harvest_quality = roll_quality(harvest_quality or prototypes.quality.normal, module_quality_chance)
+    local key = plant_key(plant)
+    local seed_quality = storage.quality_plants[key]
+    if not seed_quality then
+        key = old_plant_key(plant)
+        seed_quality = storage.quality_plants[key]
     end
-    if not harvest_quality then return end
+    storage.quality_plants[key] = nil
+    if not seed_quality then return end
 
-    --- We have to correct the saved production statistic too.
-    local statistics = tower and tower.force.get_item_production_statistics(tower.surface)
-
+    local items = {}
     for i = 1, #inv_buffer do
         local stack = inv_buffer[i]
-        if stack and stack.valid_for_read then
-        local count = stack.count
-        local name = stack.name
-        local original_quality = stack.quality
-        stack.clear()  -- remove the original
-        inv_buffer.insert{
-            name = name,
-            count = count,
-            quality = harvest_quality
-        }
-        if statistics and original_quality ~= harvest_quality then
-            local original = {name = name, quality = original_quality}
-            statistics.set_input_count(original, math.max(0, statistics.get_input_count(original) - count))
-            statistics.on_flow({name = name, quality = harvest_quality}, count)
-        end
+        if stack.valid_for_read then
+            table.insert(items, {
+                name = stack.name,
+                count = stack.count,
+                quality = stack.quality,
+            })
         end
     end
+    inv_buffer.clear()
+
+    local changes = {}
+    for _, item in pairs(items) do
+        local quality = raise_quality(item.quality, seed_quality, tower and tower.force)
+        inv_buffer.insert {name = item.name, count = item.count, quality = quality}
+        if item.quality ~= quality then
+            table.insert(changes, {
+                name = item.name,
+                from = item.quality,
+                to = quality,
+                count = item.count,
+            })
+        end
+    end
+    if tower and next(changes) then
+        maraxsis.execute_later("fishing_tower_correct_statistics", 1, tower.force, tower.surface, changes)
+    end
 end
+
+--- Fix the production statistics after we changed the quality of the ooozma.
+--- The game only counts the harvest after the harvest event, so this runs a
+--- tick later.
+--- @param force LuaForce
+--- @param surface LuaSurface
+--- @param changes {name: string, from: LuaQualityPrototype, to: LuaQualityPrototype, count: integer}[]
+local function correct_statistics(force, surface, changes)
+    if not force.valid or not surface.valid then return end
+    local statistics = force.get_item_production_statistics(surface)
+    for _, change in pairs(changes) do
+        local original = {name = change.name, quality = change.from}
+        statistics.set_input_count(original, math.max(0, statistics.get_input_count(original) - change.count))
+        statistics.on_flow({name = change.name, quality = change.to}, change.count)
+    end
+end
+maraxsis.register_delayed_function("fishing_tower_correct_statistics", correct_statistics)
 
 maraxsis.on_event(defines.events.on_tower_mined_plant, function(event)
     harvest_plant(event.plant, event.buffer, event.tower)
