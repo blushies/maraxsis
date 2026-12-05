@@ -223,6 +223,81 @@ data:extend {{
 
 data:extend {{
     type = "tips-and-tricks-item",
+    name = "maraxsis-ooozma-farming",
+    category = "space-age",
+    tag = "[item=maraxsis-ooozma-specimen]",
+    indent = 2,
+    order = "e-ba",
+    trigger = {
+        type = "research",
+        technology = "maraxsis-ooozma-confinement",
+    },
+    dependencies = {"maraxsis-trench-exploration"},
+    simulation = {
+        planet = "maraxsis-trench",
+        generate_map = false,
+        init = [[
+            local surface = game.surfaces[1]
+
+            surface.daytime = 0.5
+            surface.freeze_daytime = true
+            surface.show_clouds = false
+            surface.brightness_visual_weights = {r = 1, g = 1, b = 1}
+            surface.min_brightness = 0
+
+            local tiles = {}
+            for x = -24, 24 do
+                for y = -12, 12 do
+                    table.insert(tiles, {position = {x, y}, name = "maraxsis-fertile-trench-floor"})
+                end
+            end
+            surface.set_tiles(tiles)
+
+            surface.create_entity {
+                name = "maraxsis-water-shader",
+                position = {0, 0},
+                create_build_effect_smoke = false
+            }
+
+            --- Power.
+            surface.create_entity {name = "substation", position = {0, 10}}
+            surface.create_entity {name = "substation", position = {-18, 10}}
+            local power = surface.create_entity {name = "electric-energy-interface", position = {3, 12}}
+            power.power_production = 1e9
+            power.electric_buffer_size = 1e9
+
+            --- Tower.
+            local tower = surface.create_entity {
+                name = "maraxsis-fishing-tower-trench",
+                position = {0, 0},
+                create_build_effect_smoke = false
+            }
+            tower.get_inventory(defines.inventory.agricultural_tower_modules).insert {name = "speed-module-3", quality = "legendary", count = 8}
+
+            --- Containment cells coming from the left and being consumed on the right.
+            local cells = surface.create_entity {name = "infinity-chest", position = {-19.5, 5.5}}
+            cells.set_infinity_container_filter(1, {name = "maraxsis-ooozma-confinement-cell", count = 10, mode = "exactly"})
+            surface.create_entity {name = "inserter", position = {-19.5, 4.5}, direction = defines.direction.south}
+            
+            for x = -20, 19 do
+                surface.create_entity {name = "transport-belt", position = {x + 0.5, 3.5}, direction = defines.direction.east}
+            end
+            surface.create_entity {name = "inserter", position = {-0.5, 2.5}, direction = defines.direction.south}
+            surface.create_entity {name = "inserter", position = {0.5, 2.5}, direction = defines.direction.north}
+
+            surface.create_entity {name = "loader", position = {21, 3.5}, direction = defines.direction.east, type = "input"}
+            surface.create_entity {name = "infinity-chest", position = {22.5, 3.5}}.remove_unfiltered_items = true
+        ]],
+        --- Maraxsis' script draws the bait and applies the tower's speed bonus to it.
+        mods = {"maraxsis"},
+        --- Starts right before the first harvest.
+        init_update_count = 60 * 40,
+        mute_wind_sounds = true,
+    },
+}}
+
+data:extend {{
+    type = "tips-and-tricks-item",
     name = "maraxsis-underwater-machines",
     category = "space-age",
     tag = "[item=maraxsis-hydro-plant]",
